@@ -21,7 +21,13 @@ One-shot mode:
 ```bash
 node usage-collector-api.js --once
 node usage-collector-api.js --once github
+node usage-collector-api.js --check   # show what is configured, without fetching
 ```
+
+Set `GOOGLE_APPLICATION_CREDENTIALS` to a service-account JSON path and
+the collector refreshes its Google access token automatically (JWT, RS256).
+The service account only needs read-only roles (`monitoring.viewer` +
+`cloudquotas.viewer`).
 
 ## Endpoints
 
@@ -29,6 +35,8 @@ node usage-collector-api.js --once github
 | --- | --- |
 | `GET /` | Dashboard (auto-refreshes every 60 seconds) |
 | `GET /api/health` | Liveness check and which services are configured |
+| `GET /api/config` | What is configured, and hints for what is missing (no secrets returned) |
+| `GET /api/history` | Recent collection results, for trend views |
 | `GET /api/usage` | All services (`?fresh=1` bypasses the 5-minute cache) |
 | `GET /api/usage/:service` | One service: `aistudio`, `firebase`, `github`, `cloudflare`, `gcp` |
 
@@ -65,21 +73,22 @@ Never commit real tokens or keys. Use environment variables or a local
 - **Cloudflare Workers** — Today's requests and errors per Worker, from the
   GraphQL Analytics API. The 100,000 requests/day figure is the free-plan
   reference limit; paid plans differ.
-- **Google AI Studio / Gemini** — Quota *limits* from the Cloud Quotas API.
-  It does not return actual usage.
+- **Google AI Studio / Gemini** — Quota *limits* from the Cloud Quotas API,
+  plus actual request counts from the Cloud Monitoring API
+  (`serviceruntime.googleapis.com/quota/allocation/usage`).
 - **Firebase** — Quota limits for Firestore and Hosting from the Cloud
-  Quotas API.
+  Quotas API, plus actual Firestore read/write/delete counts for the last
+  24 hours from Cloud Monitoring.
 - **Google Cloud** — The number of enabled API services in the project.
   Billing amounts are intentionally not included: there is no real-time
   billing API, the supported route is a BigQuery billing export.
 
-## Known limits / next steps
+The server sends CORS headers (`Access-Control-Allow-Origin: *`) on
+`/api/*`, so the usage dashboard can fetch it from another origin, for
+example `http://localhost:8787/api/usage`.
 
-- Google's Quotas API returns limits, not actual usage. Firestore
-  read/write counts and Gemini actual usage need the Cloud Monitoring API
-  (`firestore.googleapis.com/document/read_count` and friends,
-  `generativeai.googleapis.com/request_count`). That is marked as a TODO in
-  the code.
+## Known limits
+
 - The Cloudflare free-plan limit is a reference value; check your own plan.
 - Quotas change over time. The limits shown by the upstream APIs are the
   source of truth, not this README.
