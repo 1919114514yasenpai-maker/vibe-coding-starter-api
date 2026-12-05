@@ -86,5 +86,4 @@ Never commit real tokens or keys. Use environment variables or a local
 
 ## License
 
-Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
-See `LICENSE` for the full text.
+Licensed under the MIT License. See `LICENSE` for the full text.
