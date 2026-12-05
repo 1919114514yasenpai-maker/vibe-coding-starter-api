@@ -81,7 +81,8 @@ node usage-collector-api.js --check   # 取得せずに、設定状況だけ表�
   エラー数をWorkerごとに取得します。1日100,000リクエストは無料プランの目安で、
   有料プランでは変わります。
 - **Google AI Studio / Gemini** — Cloud Quotas APIから枠の上限、Cloud
-  Monitoring APIから実際のリクエスト数を取得します。
+  Monitoring APIから実際のリクエスト数を取得します。対象モデルは
+  Gemini 4 Hydrogen と Gemini 3.5 Flash-Lite の2つだけです。
 - **Firebase** — Cloud Quotas APIからFirestoreとHostingの枠の上限、Cloud
   Monitoring APIから直近24時間のFirestore読み取り・書き込み・削除数を取得します。
 - **Google Cloud** — プロジェクトで有効なAPIサービスの数。課金額は意図的に
@@ -166,6 +167,7 @@ Never commit real tokens or keys. Use environment variables or a local
 - **Google AI Studio / Gemini** — Quota *limits* from the Cloud Quotas API,
   plus actual request counts from the Cloud Monitoring API
   (`serviceruntime.googleapis.com/quota/allocation/usage`).
+  Only two models are tracked: Gemini 4 Hydrogen and Gemini 3.5 Flash-Lite.
 - **Firebase** — Quota limits for Firestore and Hosting from the Cloud
   Quotas API, plus actual Firestore read/write/delete counts for the last
   24 hours from Cloud Monitoring.

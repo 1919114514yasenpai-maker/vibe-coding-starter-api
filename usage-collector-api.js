@@ -16,6 +16,8 @@
  *  - ダッシュボード刷新: 全体リロードなしの自動更新 (60秒), 80%以上のアラートバナー, セットアップ状態表示
  *  - GitHub: Actions に加えて Packages / Shared Storage の課金取得を試行
  *  - Cloudflare: 本日に加えて当月累計 (月初〜今日) も取得
+ *  - Gemini は対象を 2 モデルだけに絞る (ユーザー指定): 4 Hydrogen / 3.5 Flash-Lite
+ *    モデル一覧もクォータもこの2つ以外は表示しない
  *
  * 使い方:
  *   node usage-collector-api.js              → http://localhost:8787 ダッシュボード + API (自動収集)
@@ -85,6 +87,25 @@ const CFG = {
   saPath: process.env.GOOGLE_APPLICATION_CREDENTIALS || '',
   saJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
 };
+
+// ---------- Gemini 対象モデル (この2つだけ) ----------
+// ユーザー指定: Gemini は今「4 Hydrogen」と「3.5 Flash-Lite」しかないので、それだけでいい。
+// API 側の表記ゆれ (models/ プレフィックス, ハイフン/ドット等) を吸収するため、
+// 完全一致ではなく識別子部分で判定する。他モデルは一覧・クォータとも表示しない。
+const GEMINI_TARGET_MODELS = [
+  { key: 'hydrogen', label: '4 Hydrogen', test: (s) => /hydrogen/i.test(String(s || '')) },
+  // 今ある flash-lite は 3.5 だけなので、3.5 表記の有無にかかわらず flash-lite を対象にする
+  { key: 'flash-lite-3.5', label: '3.5 Flash-Lite', test: (s) => /flash[-_ ]?lite/i.test(String(s || '')) },
+];
+function isTargetGeminiModel(name) {
+  return GEMINI_TARGET_MODELS.some(m => m.test(name));
+}
+function geminiTargetLabel(name) {
+  const s = String(name || '');
+  if (/hydrogen/i.test(s)) return '4 Hydrogen';
+  if (/flash[-_ ]?lite/i.test(s)) return '3.5 Flash-Lite';
+  return null;
+}
 
 // ---------- 小物 ----------
 async function fetchJSON(url, opts = {}) {
@@ -220,14 +241,16 @@ async function queryQuotaUsage(serviceName, kind /* 'allocation' | 'rate' */, ho
   } catch { return {}; } // Monitoring 未有効化などは空で返す (上限だけでも表示する)
 }
 // クォータ一覧 + 実使用量をマージして metrics 化
-async function quotasWithUsage(serviceName, prefix) {
+// filterFn を渡すと、その条件に合うクォータだけに絞る (Gemini の対象2モデル用)
+async function quotasWithUsage(serviceName, prefix, filterFn = null) {
   const [quotaRes, alloc, rate] = await Promise.allSettled([
     gcpQuotas(serviceName), queryQuotaUsage(serviceName, 'allocation', 24), queryQuotaUsage(serviceName, 'rate', 1),
   ]);
   if (quotaRes.status !== 'fulfilled') throw quotaRes.reason;
   const allocMap = alloc.status === 'fulfilled' ? alloc.value : {};
   const rateMap = rate.status === 'fulfilled' ? rate.value : {};
-  const list = quotaInfosToList(quotaRes.value.quotaInfos, prefix);
+  let list = quotaInfosToList(quotaRes.value.quotaInfos, prefix);
+  if (filterFn) list = list.filter(filterFn);
   // 意味のあるもの優先: 上限が0でないもの、使用量があるものを先に。最大30件に絞る
   list.sort((a, b) => ((allocMap[b.metricName] ?? rateMap[b.metricName] ?? 0) - (allocMap[a.metricName] ?? rateMap[a.metricName] ?? 0)) || (b.limit - a.limit));
   return list.slice(0, 30).map(q => {
@@ -309,12 +332,21 @@ async function collectCloudflare() {
 async function collectAIStudio() {
   const out = base('aistudio', 'Google AI Studio / Gemini');
   out.links = [{ label: 'AI Studio', url: 'https://aistudio.google.com/' }, { label: 'Gemini Rate Limits', url: 'https://ai.google.dev/gemini-api/docs/rate-limits' }, { label: 'AI Studio 使用量', url: 'https://aistudio.google.com/rate-limit' }];
-  // GEMINI_API_KEY だけでも: モデル一覧 + 疎通確認
+  // GEMINI_API_KEY だけでも: モデル一覧 + 疎通確認 (対象2モデルだけ)
   if (CFG.geminiKey) {
     try {
       const j = await fetchJSON(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(CFG.geminiKey)}`);
-      out.metrics.push(metric('models', '利用可能モデル数', (j.models || []).length, null, 'models'));
-      out.raw = { models: (j.models || []).map(m => m.name) };
+      const allNames = (j.models || []).map(m => m.name).filter(Boolean);
+      const targetNames = allNames.filter(isTargetGeminiModel);
+      // percent は出さない (2/2 で 100% になり、80%アラートに誤って引っかかるのを防ぐ)
+      out.metrics.push({ ...metric('models', '対象モデル数 (4 Hydrogen / 3.5 Flash-Lite)', targetNames.length, GEMINI_TARGET_MODELS.length, 'models'), percent: null });
+      for (const name of targetNames) {
+        out.metrics.push({ ...metric(`model:${name}`, `${geminiTargetLabel(name)} (${name})`, null, null, ''), percent: null });
+      }
+      out.raw = { models: targetNames, targetModels: GEMINI_TARGET_MODELS.map(m => m.label) };
+      if (!targetNames.length && allNames.length) {
+        out.note = `モデル一覧に対象2モデル (4 Hydrogen / 3.5 Flash-Lite) が見つかりませんでした (取得できたモデル名に対象名が含まれていません)。`;
+      }
     } catch (e) { out.note = `GEMINI_API_KEY 疎通失敗: ${e.message}`; }
   }
   if (!hasGoogleAuth() || !CFG.gcpProject) {
@@ -323,11 +355,14 @@ async function collectAIStudio() {
     return out;
   }
   try {
-    const ms = await quotasWithUsage('generativelanguage.googleapis.com', 'gemini');
+    // クォータも対象2モデルだけ: ラベル / metric名 / quotaId のどれかに対象名を含むものだけ残す。
+    // モデルを特定できない汎用クォータ (モデル名を含まないもの) は対象外として表示しない。
+    const isTargetQuota = (q) => isTargetGeminiModel(`${q.label} ${q.metricName} ${q.quotaId} ${q.id}`);
+    const ms = await quotasWithUsage('generativelanguage.googleapis.com', 'gemini', isTargetQuota);
     out.metrics.push(...ms);
     const reqs = await metricSum24h('serviceruntime.googleapis.com/api/request_count', ' AND resource.labels.service="generativelanguage.googleapis.com"');
-    if (reqs != null) out.metrics.push(metric('api_requests_24h', 'Gemini API リクエスト数 (24h)', reqs, null, 'req/24h'));
-    if (!ms.length) out.note = 'クォータ情報が空でした。cloudquotas.googleapis.com の有効化と SA 権限 (cloudquotas.viewer) を確認してください。';
+    if (reqs != null) out.metrics.push(metric('api_requests_24h', 'Gemini API リクエスト数 (24h, 全体)', reqs, null, 'req/24h'));
+    if (!ms.length) out.note = '対象2モデル (4 Hydrogen / 3.5 Flash-Lite) のクォータが見つかりませんでした。モデル名を含むクォータが無い場合はここは空になります。cloudquotas.googleapis.com の有効化と SA 権限 (cloudquotas.viewer) も確認してください。';
     else if (ms.every(m => m.used == null)) out.note = '上限は取得できましたが実使用量がまだ Monitoring にありません (未使用 or monitoring.googleapis.com 未有効化)。';
     return out;
   } catch (e) { return failed('aistudio', 'Google AI Studio / Gemini', e, out); }
@@ -490,4 +525,4 @@ if (require.main === module) {
     setInterval(() => collectAll(true).catch(() => {}), CACHE_TTL_MS);
   }
 }
-module.exports = { collectAll, COLLECTORS, handler, configStatus, getGoogleToken };
+module.exports = { collectAll, COLLECTORS, handler, configStatus, getGoogleToken, GEMINI_TARGET_MODELS, isTargetGeminiModel, geminiTargetLabel };
